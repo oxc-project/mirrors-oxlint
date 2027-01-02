@@ -11,7 +11,7 @@ Its job is to publish and maintain the files/tags needed so users can run `oxlin
 - `.pre-commit-hooks.yaml` defines the hook metadata (`id`, `entry`, dependency version, file types).
 - `.version` stores the currently mirrored package version.
 
-The workflow regenerates mirror content, pushes missing tags, and opens an auto-merge PR for mirror updates.
+The workflow regenerates mirror content, pushes missing tags, and opens a PR for mirror updates, which it merges once the Security Analysis check has passed.
 
 ## Updating
 

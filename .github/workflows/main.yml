@@ -12,8 +12,9 @@ jobs:
     name: main
     runs-on: ubuntu-latest
     permissions:
+      checks: read # Wait for Security Analysis on the mirror PR.
       contents: write # Push the auto/update-mirror branch and mirror tags.
-      pull-requests: write # Create and auto-merge the mirror PR.
+      pull-requests: write # Create and merge the mirror PR.
     steps:
       - uses: taiki-e/checkout-action@7d1e50e93dc4fb3bba58f85018fadf77898aee8b # v1.4.2
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -68,9 +69,53 @@ jobs:
             .version
             package.json
 
-      - uses: peter-evans/enable-pull-request-automerge@a660677d5469627102a1c1e11409dd063606628d # v3
+      # `gh pr merge --auto` is not used: while no check is required on main, it either fails
+      # ("Pull request is in clean status") or merges before Security Analysis has started.
+      - name: Wait for Security Analysis
         if: steps.cpr.outputs.pull-request-number
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          pull-request-number: ${{ steps.cpr.outputs.pull-request-number }}
-          merge-method: squash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.cpr.outputs.pull-request-head-sha }}
+        run: |
+          deadline=$((SECONDS + 900))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            # Empty until the check exists. A failed request is retried like a check that is not there yet.
+            result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs" \
+              -f check_name="Security Analysis" \
+              --jq '[.check_runs[] | select(.app.slug == "github-actions")] | max_by(.id) | select(. != null) | .conclusion // .status') || result=""
+            case "$result" in
+              success)
+                echo "Security Analysis passed on $HEAD_SHA"
+                exit 0
+                ;;
+              "" | queued | in_progress | waiting | pending | requested)
+                echo "Security Analysis: ${result:-not started}"
+                sleep 10
+                ;;
+              *)
+                echo "::error::Security Analysis ended with '$result' on $HEAD_SHA, not merging"
+                exit 1
+                ;;
+            esac
+          done
+          echo "::error::Security Analysis did not finish on $HEAD_SHA within 15 minutes, not merging"
+          exit 1
+
+      - name: Merge mirror PR
+        if: steps.cpr.outputs.pull-request-number
+        env:
+          # The app token, because a push to main made with GITHUB_TOKEN does not trigger workflows.
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ steps.cpr.outputs.pull-request-number }}
+          HEAD_SHA: ${{ steps.cpr.outputs.pull-request-head-sha }}
+        run: |
+          # GitHub can take a moment to update the merge status after the check finishes.
+          for attempt in 1 2 3 4 5; do
+            if gh pr merge "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --squash --match-head-commit "$HEAD_SHA"; then
+              exit 0
+            fi
+            echo "Merge attempt $attempt failed"
+            sleep 10
+          done
+          echo "::error::Could not merge PR #$PR_NUMBER"
+          exit 1
