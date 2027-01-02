@@ -7,6 +7,10 @@ on:
 
 permissions: {}
 
+# Runs share the update PR and the tags, so run one at a time.
+concurrency:
+  group: ${{ github.workflow }}
+
 jobs:
   build:
     name: main
@@ -33,21 +37,56 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
+          git remote set-url origin "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY"
+
+          # Tag the version on main here, after its update PR was squash-merged.
+          # `pre-commit autoupdate` only finds tags that are reachable from main.
+          merged_tag="v$(git show origin/main:.version)"
+          if git ls-remote --exit-code --tags origin "refs/tags/$merged_tag" >/dev/null; then
+            echo "Tag $merged_tag already exists"
+          else
+            git push origin "origin/main^{commit}:refs/tags/$merged_tag"
+          fi
+
           if [ "$(git rev-list --count origin/main..HEAD)" = "0" ]; then
             echo "No mirror updates"
             echo "updated=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          git remote set-url origin "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY"
-
+          # The newest version is tagged by the run that follows the merge. Older ones
+          # usually get no commit on main, so push their generated tags.
+          newest_tag="v$(cat .version)"
+          older_tags=()
           for tag in $(git tag --list); do
-            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            if [ "$tag" = "$newest_tag" ]; then
+              echo "Tag $tag will be pushed after the update is merged"
+            elif git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
               echo "Tag $tag already exists"
             else
-              git push origin "refs/tags/$tag"
+              older_tags+=("$tag")
             fi
           done
+
+          if [ "${#older_tags[@]}" -gt 0 ]; then
+            # An open update PR could still merge one of these versions. Deleting its
+            # branch closes it; the next step opens a new one. If a push fails here,
+            # main has not moved past these versions, so the next run tries again.
+            if git ls-remote --exit-code --heads origin refs/heads/auto/update-mirror >/dev/null; then
+              git push origin --delete refs/heads/auto/update-mirror
+            fi
+
+            git fetch --no-tags --depth=1 origin refs/heads/main
+            main_commit="$(git rev-parse FETCH_HEAD)"
+            main_tag="v$(git show "$main_commit:.version")"
+            for tag in "${older_tags[@]}"; do
+              if [ "$tag" = "$main_tag" ]; then
+                git push origin "$main_commit:refs/tags/$tag"
+              else
+                git push origin "refs/tags/$tag"
+              fi
+            done
+          fi
 
           git reset --mixed origin/main
           echo "updated=true" >> "$GITHUB_OUTPUT"

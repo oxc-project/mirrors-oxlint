@@ -12,6 +12,7 @@ Its job is to publish and maintain the files/tags needed so users can run `oxlin
 - `.version` stores the currently mirrored package version.
 
 The workflow regenerates mirror content, pushes missing tags, and opens an auto-merge PR for mirror updates.
+The newest version is tagged on `main` by the run that follows the merge of that PR, so that `pre-commit autoupdate` can find it.
 
 ## Updating
 
