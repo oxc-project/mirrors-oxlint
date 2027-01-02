@@ -79,8 +79,8 @@ jobs:
         run: |
           deadline=$((SECONDS + 900))
           while [ "$SECONDS" -lt "$deadline" ]; do
-            # Empty until the check exists. A failed request is retried like a check that is not there yet.
-            result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs" \
+            # Empty until the check exists. A failed or stalled request is retried like a check that is not there yet.
+            result=$(timeout 30 gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs" \
               -f check_name="Security Analysis" \
               --jq '[.check_runs[] | select(.app.slug == "github-actions")] | max_by(.id) | select(. != null) | .conclusion // .status') || result=""
             case "$result" in
