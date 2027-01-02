@@ -33,16 +33,30 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
+          git remote set-url origin "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY"
+
+          # Tag the version on main here, after its update PR was squash-merged.
+          # `pre-commit autoupdate` only finds tags that are reachable from main.
+          merged_tag="v$(git show origin/main:.version)"
+          if git ls-remote --exit-code --tags origin "refs/tags/$merged_tag" >/dev/null; then
+            echo "Tag $merged_tag already exists"
+          else
+            git push origin "origin/main^{commit}:refs/tags/$merged_tag"
+          fi
+
           if [ "$(git rev-list --count origin/main..HEAD)" = "0" ]; then
             echo "No mirror updates"
             echo "updated=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          git remote set-url origin "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY"
-
+          # The newest version is tagged by the run that follows the merge. Older ones
+          # never get their own commit on main, so push their generated tags now.
+          newest_tag="v$(cat .version)"
           for tag in $(git tag --list); do
-            if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            if [ "$tag" = "$newest_tag" ]; then
+              echo "Tag $tag will be pushed after the update is merged"
+            elif git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
               echo "Tag $tag already exists"
             else
               git push origin "refs/tags/$tag"
